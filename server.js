@@ -164,6 +164,6 @@ app.get('*', (_req, res) => {
   });
 });
 
-httpServer.listen(PORT, () => {
+httpServer.listen(PORT, '0.0.0.0', () => {
   console.log(`Orbit server running at http://localhost:${PORT}`);
 });
