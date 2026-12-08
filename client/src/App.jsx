@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { io } from 'socket.io-client';
+import { onAuthStateChanged, signInAnonymously } from 'firebase/auth';
+import { auth } from './firebase.js';
+import { createMatchmakingSession } from './services/matchmaking.js';
 
 const CONTINENTS = [
   'Africa',
@@ -12,10 +14,12 @@ const CONTINENTS = [
 ];
 
 export default function App() {
-  const socketRef = useRef(null);
+  const sessionRef = useRef(null);
   const bottomRef = useRef(null);
+  const signingInRef = useRef(false);
+  const [user, setUser] = useState(null);
   const [connected, setConnected] = useState(false);
-  const [screen, setScreen] = useState('home'); // home | searching | chat | ended
+  const [screen, setScreen] = useState('home');
   const [detectedContinent, setDetectedContinent] = useState(null);
   const [geoStatus, setGeoStatus] = useState('loading');
   const [showContinent, setShowContinent] = useState(true);
@@ -26,6 +30,30 @@ export default function App() {
 
   useEffect(() => {
     const controller = new AbortController();
+
+    const unsubscribeAuth = onAuthStateChanged(auth, (currentUser) => {
+      if (currentUser) {
+        setUser(currentUser);
+        setConnected(true);
+        console.log('Orbit Firebase authenticated:', currentUser.uid);
+        return;
+      }
+
+      setUser(null);
+      setConnected(false);
+      if (!signingInRef.current) {
+        signingInRef.current = true;
+        signInAnonymously(auth)
+          .catch((authError) => {
+            console.error('Firebase authentication failed:', authError);
+            setError(`Firebase sign-in failed: ${authError.message}`);
+          })
+          .finally(() => {
+            signingInRef.current = false;
+          });
+      }
+    });
+
     fetch('https://ipwho.is/?fields=success,continent', { signal: controller.signal })
       .then((response) => {
         if (!response.ok) throw new Error('Location lookup failed');
@@ -39,57 +67,13 @@ export default function App() {
           setGeoStatus('unavailable');
         }
       })
-      .catch((error) => {
-        if (error.name !== 'AbortError') setGeoStatus('unavailable');
+      .catch((lookupError) => {
+        if (lookupError.name !== 'AbortError') setGeoStatus('unavailable');
       });
-
-    const socket = io({ path: '/socket.io', reconnection: true });
-    socketRef.current = socket;
-
-    socket.on('connect', () => setConnected(true));
-    socket.on('disconnect', () => {
-      setConnected(false);
-      setScreen('home');
-      setError('Connection lost. Please try again.');
-    });
-    socket.on('searching', () => {
-      setScreen('searching');
-      setStranger(null);
-      setMessages([]);
-      setError('');
-    });
-    socket.on('matched', ({ stranger: profile }) => {
-      setStranger(profile || { continent: null });
-      setMessages([]);
-      setDraft('');
-      setError('');
-      setScreen('chat');
-    });
-    socket.on('new-message', (message) => {
-      setMessages((current) => [...current, { ...message, from: 'stranger', id: crypto.randomUUID() }]);
-    });
-    socket.on('message-sent', (message) => {
-      setMessages((current) => [...current, { ...message, from: 'you', id: crypto.randomUUID() }]);
-    });
-    socket.on('stranger-left', () => {
-      setScreen('ended');
-      setStranger(null);
-    });
-    socket.on('left-chat', () => {
-      setScreen('home');
-      setMessages([]);
-      setStranger(null);
-    });
-    socket.on('stranger-blocked', () => {
-      setScreen('ended');
-      setStranger(null);
-      setError('Stranger blocked for this session.');
-    });
-    socket.on('chat-error', setError);
 
     return () => {
       controller.abort();
-      socket.disconnect();
+      unsubscribeAuth();
     };
   }, []);
 
@@ -97,39 +81,100 @@ export default function App() {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages]);
 
+  useEffect(() => () => {
+    sessionRef.current?.leave();
+  }, []);
+
   function profile() {
-    return { continent: detectedContinent, showContinent };
+    return {
+      continent: showContinent ? detectedContinent : null,
+      showContinent,
+    };
   }
 
-  function findStranger() {
-    if (!socketRef.current?.connected) {
-      setError('Connecting to the chat server. Try again in a moment.');
+  async function findStranger() {
+    const previousSession = sessionRef.current;
+    sessionRef.current = null;
+    await previousSession?.leave();
+
+    if (!user || !connected) {
+      setError('Connecting to Orbit. Please try again in a moment.');
       return;
     }
+
     setError('');
     setMessages([]);
-    socketRef.current.emit('find-stranger', profile());
+    setDraft('');
+    setStranger(null);
+    setScreen('searching');
+
+    const session = createMatchmakingSession({
+      uid: user.uid,
+      profile: profile(),
+      onSearching: () => setScreen('searching'),
+      onMatched: (profileData) => {
+        setStranger(profileData || { continent: null });
+        setMessages([]);
+        setDraft('');
+        setError('');
+        setScreen('chat');
+      },
+      onMessage: (message) => {
+        setMessages((current) => [
+          ...current,
+          {
+            ...message,
+            from: message.senderId === user.uid ? 'you' : 'stranger',
+          },
+        ]);
+      },
+      onPartnerLeft: () => {
+        setScreen('ended');
+        setStranger(null);
+        setError('The stranger has left the conversation.');
+      },
+      onError: (message) => setError(message),
+    });
+
+    sessionRef.current = session;
+    session.start().catch((startError) => {
+      setScreen('home');
+      setError(startError?.message || 'Could not start matchmaking. Please try again.');
+    });
   }
 
-  function nextStranger() {
-    setError('');
+  async function leaveChat() {
+    const session = sessionRef.current;
+    sessionRef.current = null;
+    await session?.leave();
+    setScreen('home');
     setMessages([]);
-    socketRef.current?.emit('next-stranger', profile());
+    setStranger(null);
+    setDraft('');
+    setError('');
   }
 
-  function leaveChat() {
-    socketRef.current?.emit('leave-chat');
+  async function nextStranger() {
+    const session = sessionRef.current;
+    sessionRef.current = null;
+    await session?.leave();
+    findStranger();
   }
 
-  function blockStranger() {
-    socketRef.current?.emit('block-stranger', profile());
+  async function blockStranger() {
+    const session = sessionRef.current;
+    sessionRef.current = null;
+    await session?.block();
+    setScreen('ended');
+    setStranger(null);
+    setError('Stranger blocked on this device.');
   }
 
   function sendMessage(event) {
     event.preventDefault();
     const text = draft.trim();
     if (!text || screen !== 'chat') return;
-    socketRef.current?.emit('send-message', { text });
+    sessionRef.current?.sendMessage(text);
     setDraft('');
   }
 
@@ -142,7 +187,7 @@ export default function App() {
           <span className="brand-mark">o</span>
           <span>orbit</span>
         </a>
-        <div className="connection"><span className={connected ? 'status-dot online' : 'status-dot'} />{connected ? 'Server connected' : 'Connecting…'}</div>
+        <div className="connection"><span className={connected ? 'status-dot online' : 'status-dot'} />{connected ? 'Firebase connected' : 'Connecting…'}</div>
       </header>
 
       {screen === 'home' && (
@@ -158,7 +203,7 @@ export default function App() {
                 <div className="field-description">Only a continent can be displayed. Never your country or city.</div>
               </div>
               <label className="switch" aria-label="Show my continent">
-                <input type="checkbox" checked={showContinent} onChange={(e) => setShowContinent(e.target.checked)} />
+                <input type="checkbox" checked={showContinent} onChange={(event) => setShowContinent(event.target.checked)} />
                 <span className="switch-track" />
               </label>
             </div>
@@ -217,7 +262,7 @@ export default function App() {
 
           {error && <p className="chat-error">{error}</p>}
           <form className="message-form" onSubmit={sendMessage}>
-            <input value={draft} onChange={(e) => setDraft(e.target.value)} maxLength={2000} placeholder="Write a message…" aria-label="Write a message" />
+            <input value={draft} onChange={(event) => setDraft(event.target.value)} maxLength={2000} placeholder="Write a message…" aria-label="Write a message" />
             <button type="submit" disabled={!draft.trim()}>Send <span>↗</span></button>
           </form>
           <button className="leave-link" onClick={leaveChat}>End conversation</button>
@@ -229,8 +274,7 @@ export default function App() {
           <div className="ended-icon">✳</div>
           <div className="eyebrow">CONVERSATION ENDED</div>
           <h2>Every stranger<br /><em>is a new story.</em></h2>
-          <p>The other person has left the conversation.</p>
-          {error && <p className="error-text">{error}</p>}
+          <p>{error || 'The other person has left the conversation.'}</p>
           <button className="primary-button" onClick={findStranger}>Find someone new <span>↗</span></button>
           <button className="leave-link" onClick={leaveChat}>Back to home</button>
         </section>
