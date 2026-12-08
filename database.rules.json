@@ -1,0 +1,46 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "queue": {
+      ".read": "auth !== null",
+      "$uid": {
+        ".write": "auth !== null && auth.uid === $uid",
+        ".validate": "newData.hasChildren(['uid', 'status', 'showContinent', 'continent', 'joinedAt']) && newData.child('uid').val() === $uid && newData.child('status').val() === 'waiting' && newData.child('showContinent').isBoolean() && newData.child('continent').isString() && newData.child('joinedAt').isNumber() && ((newData.child('showContinent').val() === false && newData.child('continent').val() === '') || (newData.child('showContinent').val() === true && (newData.child('continent').val() === '' || newData.child('continent').val() === 'Africa' || newData.child('continent').val() === 'Asia' || newData.child('continent').val() === 'Europe' || newData.child('continent').val() === 'North America' || newData.child('continent').val() === 'South America' || newData.child('continent').val() === 'Oceania' || newData.child('continent').val() === 'Antarctica')) )"
+      }
+    },
+    "invitations": {
+      "$targetUid": {
+        ".read": "auth !== null && auth.uid === $targetUid",
+        "$requesterUid": {
+          ".read": "auth !== null && (auth.uid === $targetUid || auth.uid === $requesterUid)",
+          ".write": "auth !== null && ((auth.uid === $requesterUid && data.val() === null && newData.child('status').val() === 'pending') || (auth.uid === $targetUid && data.exists() && data.child('status').val() === 'pending' && newData.child('status').val() === 'accepted' && newData.child('requesterUid').val() === data.child('requesterUid').val() && newData.child('targetUid').val() === data.child('targetUid').val() && newData.child('roomKey').val() === data.child('roomKey').val() && newData.child('createdAt').val() === data.child('createdAt').val()) || ((auth.uid === $requesterUid || auth.uid === $targetUid) && newData.val() === null))",
+          ".validate": "newData.hasChildren(['requesterUid', 'targetUid', 'roomKey', 'status', 'createdAt']) && newData.child('requesterUid').val() === $requesterUid && newData.child('targetUid').val() === $targetUid && newData.child('roomKey').isString() && (newData.child('status').val() === 'pending' || newData.child('status').val() === 'accepted') && newData.child('createdAt').isNumber()"
+        }
+      }
+    },
+    "rooms": {
+      "$requesterUid": {
+        "$targetUid": {
+          "$roomKey": {
+            ".read": "auth !== null && (auth.uid === $requesterUid || auth.uid === $targetUid)",
+            ".write": "auth !== null && ((data.val() === null && auth.uid === $requesterUid && newData.child('participants').child($requesterUid).val() === true && newData.child('participants').child($targetUid).val() === true && newData.child('requesterUid').val() === $requesterUid && newData.child('targetUid').val() === $targetUid && newData.child('roomKey').val() === $roomKey && root.child('invitations').child($targetUid).child($requesterUid).child('status').val() === 'accepted' && root.child('invitations').child($targetUid).child($requesterUid).child('roomKey').val() === $roomKey) || (data.exists() && (auth.uid === $requesterUid || auth.uid === $targetUid) && newData.val() === null))",
+            ".validate": "newData.hasChildren(['requesterUid', 'targetUid', 'roomKey', 'participants', 'profiles', 'createdAt']) && newData.child('requesterUid').val() === $requesterUid && newData.child('targetUid').val() === $targetUid && newData.child('roomKey').val() === $roomKey && newData.child('participants').child($requesterUid).val() === true && newData.child('participants').child($targetUid).val() === true && newData.child('createdAt').isNumber()",
+            "messages": {
+              "$messageId": {
+                ".write": "auth !== null && (auth.uid === $requesterUid || auth.uid === $targetUid) && root.child('invitations').child($targetUid).child($requesterUid).child('status').val() === 'accepted' && root.child('rooms').child($requesterUid).child($targetUid).child($roomKey).child('participants').child(auth.uid).val() === true && data.val() === null && newData.child('senderId').val() === auth.uid",
+                ".validate": "newData.hasChildren(['senderId', 'text', 'sentAt']) && newData.child('senderId').isString() && newData.child('text').isString() && newData.child('text').val().length > 0 && newData.child('text').val().length <= 2000 && newData.child('sentAt').isNumber()"
+              }
+            },
+            "active": {
+              "$uid": {
+                ".write": "auth !== null && auth.uid === $uid && (auth.uid === $requesterUid || auth.uid === $targetUid) && root.child('rooms').child($requesterUid).child($targetUid).child($roomKey).child('participants').child(auth.uid).val() === true",
+                ".validate": "newData.val() === true"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
